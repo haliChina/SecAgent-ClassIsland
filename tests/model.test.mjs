@@ -81,6 +81,22 @@ test("resolvePlanForDate：按周几命中；预定优先；无匹配返回 none
   assert.equal(ord.plan.Name, "周一");
 });
 
+test("resolvePlanForDate 回归：预定指向临时层课表也必须命中（非当天临时换课可见）", () => {
+  // 1.2.0：旧实现把 OrderedSchedules 里 IsOverlay 的预定跳过——为明天安排的
+  // 临时层整天不可见，回退到周几课表=显示错课。
+  const p = sampleProfile();
+  // 造一个临时层课表：复制周一课表并标记 overlay
+  const overlayGuid = "cccccccc-cccc-cccc-cccc-cccccccccccc";
+  p.ClassPlans[overlayGuid] = JSON.parse(JSON.stringify(p.ClassPlans[guidB]));
+  p.ClassPlans[overlayGuid].IsOverlay = true;
+  p.ClassPlans[overlayGuid].Name = "周一（临时层）";
+  // 明天（周二）预定到临时层
+  p.OrderedSchedules = { "2026-10-27T00:00:00": { ClassPlanId: overlayGuid } };
+  const r = resolvePlanForDate(p, "2026-10-27");
+  assert.equal(r.plan?.Name, "周一（临时层）");
+  assert.match(r.source, /^ordered-overlay:/);
+});
+
 test("describePlan：只列上课行，index=第几节课", () => {
   const p = sampleProfile();
   const plan = p.ClassPlans[guidB];

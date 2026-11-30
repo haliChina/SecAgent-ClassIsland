@@ -53,12 +53,64 @@ test("setClassSubject：第 2 节换成物理（新科目自动创建）", () =>
   const r = applyOperations(p, [{ op: "setClassSubject", plan: "周一", slot: 2, subject: "物理" }]);
   assert.equal(r.ok, true);
   assert.equal(r.changed, true);
+  assert.equal(r.details[0].subjectCreated, false, "物理已存在，不应重复创建");
   const plan = r.profile.ClassPlans[planGuid];
   const d = describePlan(r.profile, plan);
-  assert.equal(d.rows[2].subject, "物理");
+  // 1.2.0 官方对齐（ClassPlan.RefreshClassesList：Classes[i] ↔ 第 i+1 节，
+  // 只数 TimeType==0）：fixture [L,B,L,B,L] 的第 2 节 = classes[1] = rows[1]。
+  // 旧 raw-index 实现错落 classes[2]——本断言即其回归。
+  assert.equal(d.rows[1].subject, "物理");
   assert.equal(d.rows[0].subject, "数学");
+  assert.equal(d.rows[2].subject, "数学", "第 3 节不应被第 2 节的修改波及");
   const v = validateProfile(r.profile);
   assert.equal(v.ok, true);
+});
+
+test("setClassSubject 回归：前置课间（课前唱）下节次不错位、不撑长 Classes", () => {
+  // 用户真实场景：布局首项是课间（课前唱/晨会），官方 Classes 只按上课时间点对齐。
+  const p = baseProfile();
+  const layout = p.TimeLayouts[layoutGuid];
+  layout.Layouts = [
+    { StartTime: "07:40:00", EndTime: "08:00:00", TimeType: 1 }, // 课前活动（课间）
+    { StartTime: "08:00:00", EndTime: "08:45:00", TimeType: 0 }, // 第 1 节
+    { StartTime: "08:45:00", EndTime: "08:55:00", TimeType: 1 },
+    { StartTime: "08:55:00", EndTime: "09:40:00", TimeType: 0 }, // 第 2 节
+    { StartTime: "09:40:00", EndTime: "10:25:00", TimeType: 0 }  // 第 3 节
+  ];
+  p.ClassPlans[planGuid].Classes = [
+    { SubjectId: mathSubj },
+    { SubjectId: mathSubj },
+    { SubjectId: mathSubj }
+  ];
+  const r = applyOperations(p, [{ op: "setClassSubject", plan: "周一", slot: 1, subject: "物理" }]);
+  assert.equal(r.ok, true);
+  const changed = r.profile.ClassPlans[planGuid];
+  const d = describePlan(r.profile, changed);
+  // 第 1 节必须是 classes[0]；旧 raw-index 实现会写进 classes[1]（第 2 节）
+  assert.equal(d.rows[0].subject, "物理");
+  assert.equal(d.rows[1].subject, "数学", "第 2 节不能被第 1 节的修改顶掉");
+  assert.equal(d.rows[2].subject, "数学");
+  // Classes 长度恒等于上课时间点数（3）——旧实现的 raw-index padding 会撑到 5，
+  // CI 加载时 RefreshClassesList RemoveAt 裁回=静默丢数据
+  assert.equal(changed.Classes.length, 3, "Classes 长度必须等于上课时间点数");
+});
+
+test("setTempPlan 回归：复用历史残留临时层时（重）断言档案级指针", () => {
+  // 场景：开关被清（跨天清理不彻底的历史残留）而临时层课表还在——
+  // 复用它时必须重新点亮 IsOverlayClassPlanEnabled + OverlayClassPlanId。
+  const p = baseProfile();
+  const r1 = applyOperations(p, [{ op: "setTempPlan", plan: "周一", now: new Date("2026-10-27T08:00:00") }]);
+  assert.equal(r1.ok, true);
+  const overlayId = r1.profile.OverlayClassPlanId;
+  // 模拟跨天残留：开关被官方清理、临时层课表本体留存
+  r1.profile.IsOverlayClassPlanEnabled = false;
+  r1.profile.OverlayClassPlanId = null;
+  delete r1.profile.OrderedSchedules["2026-10-27T00:00:00"];
+  const r2 = applyOperations(r1.profile, [{ op: "setTempPlan", plan: overlayId, now: new Date("2026-10-28T08:00:00") }]);
+  assert.equal(r2.ok, true);
+  assert.equal(r2.profile.IsOverlayClassPlanEnabled, true, "复用残留临时层必须重断言开关");
+  assert.equal(r2.profile.OverlayClassPlanId, overlayId);
+  assert.equal(r2.profile.OrderedSchedules["2026-10-28T00:00:00"].ClassPlanId, overlayId);
 });
 
 test("setClassSubject：科目不存在时自动创建（initial 取首字）", () => {

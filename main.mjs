@@ -103,6 +103,16 @@ export async function activate(api) {
           const name = entryName(data.entries[i]);
           if (name) { nextName = name; break; }
         }
+      } else {
+        // 1.2.0：课间外/放学前后的空档没有"当前活动"——但 README 承诺注入"下一活动"：
+        // 取第一个尚未结束的活动（end > now），否则用户问"下节课"时上下文一片空白。
+        for (let i = 0; i < data.entries.length; i++) {
+          const entry = data.entries[i];
+          if (toMinutes(entry.end) > nowMinutes) {
+            const name = entryName(entry);
+            if (name) { nextName = name; break; }
+          }
+        }
       }
       const dayNames = data.entries.map(entryName).filter(Boolean);
       const parts = [];
@@ -118,6 +128,7 @@ export async function activate(api) {
 
   let connected = false;
   let registeredTools = [];
+  let lastFingerprint = null;
 
   const request = async (path, init = {}) => {
     const response = await api.fetch(`${baseUrl()}${path}`, {
@@ -137,6 +148,7 @@ export async function activate(api) {
     registeredTools = [];
     scheduleContext = "";
     connected = false;
+    lastFingerprint = null;
   };
 
   // Skill 由本插件持有且独立于 companion 在线状态（本地直连工具章节始终有效）：
@@ -146,12 +158,27 @@ export async function activate(api) {
     if (!skillRegistered) { api.registerSkill(SKILL_PATH, SKILL_AUTOLOAD); skillRegistered = true; }
   };
 
+  // 目录指纹：内容不变就不动注册表（1.2.0——旧实现每 5s 注销+重注册全部联动
+  // 工具：轮询间隙模型调用会撞「工具不存在」，scheduleContext 也被反复清空）。
+  const catalogFingerprint = (tools) => JSON.stringify(
+    (tools || [])
+      .filter((t) => t && typeof t.name === "string" && /^[a-z][a-z0-9_]*$/.test(t.name))
+      .map((t) => [t.name, t.description || "", t.hidden ?? true, JSON.stringify(t.inputSchema || { type: "object", additionalProperties: false })])
+  );
+
   const refresh = async () => {
     try {
       const health = await request("/health");
       const catalog = await request("/tools");
       if (health?.apiVersion !== 1 || catalog?.apiVersion !== 1 || health?.status !== "ok" || !Array.isArray(catalog?.tools)) throw new Error("ClassIsland 服务响应不完整");
 
+      const fingerprint = catalogFingerprint(catalog.tools);
+      if (connected && fingerprint === lastFingerprint) {
+        // 目录没变：只刷新课表上下文，注册表零扰动。
+        await refreshScheduleContext(request);
+        return;
+      }
+      lastFingerprint = fingerprint;
       unregister();
       for (const tool of catalog.tools) {
         if (!tool || typeof tool.name !== "string" || !/^[a-z][a-z0-9_]*$/.test(tool.name)) continue;

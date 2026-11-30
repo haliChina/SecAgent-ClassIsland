@@ -41,32 +41,39 @@ function overlayNowIso() {
   return new Date().toISOString().replace(/\.\d+Z$/, "");
 }
 
-/** 课表第 N 节（1 起，只数 TimeType=0 的上课时段槽位）换科目。 */
+/** 课表第 N 节（1 起，只数 TimeType=0 的上课时段槽位）换科目。
+ * 1.2.0 根修（官方语义对齐）：ClassIsland 官方 ClassPlan.RefreshClassesList
+ * 把 Classes 长度对齐到「过滤 TimeType==0 后的上课时间点数」，Classes[i]
+ * 对应第 i+1 节——**不是** Layouts 的原始下标。旧实现用原始下标+padding：
+ * 前置/中置课间的真实课表里写错节（课前唱在第一节前 → 全错），padding 还会
+ * 撑长 Classes，CI 加载时 RefreshClassesList 会 RemoveAt 裁回——静默丢数据。 */
 export function applySetClassSubject(p, { plan: planRef, slot, subject, teacher = "", enabled = undefined }) {
   const planId = findPlan(p, planRef);
   if (!planId) return { ok: false, error: `找不到课表：${planRef}`, code: "PLAN_NOT_FOUND" };
   const plan = p.ClassPlans[planId];
   const layout = (p.TimeLayouts || {})[plan.TimeLayoutId];
   if (!layout) return { ok: false, error: `课表 ${plan.Name} 没有关联时间表`, code: "LAYOUT_MISSING" };
-  const slots = (layout.Layouts || []).map((x, i) => ({ x, i })).filter(({ x }) => x && x.TimeType === 0);
+  const slots = (layout.Layouts || []).filter((x) => x && x.TimeType === 0);
   if (slot < 1 || slot > slots.length) {
     return { ok: false, error: `节次越界：${slot}（该时间表共 ${slots.length} 个上课时段）`, code: "SLOT_RANGE" };
   }
-  const target = slots[slot - 1];
   const classes = plan.Classes || (plan.Classes = []);
-  while (classes.length <= target.i) classes.push({ SubjectId: "00000000-0000-0000-0000-000000000000", IsChangedClass: false, IsEnabled: true });
-  const ci = classes[target.i] || {};
+  // 官方对齐：Classes 长度 = 上课时间点数（缺失的档案/旧档案补齐到等长）
+  while (classes.length < slots.length) classes.push({ SubjectId: "00000000-0000-0000-0000-000000000000", IsChangedClass: false, IsEnabled: true });
+  const ci = classes[slot - 1] || {};
   if (subject === undefined && enabled === undefined) {
     return { ok: false, error: "subject 与 enabled 至少给一个", code: "EMPTY_OP" };
   }
+  let subjectCreated = false;
   if (subject !== undefined) {
     const s = ensureSubject(p, subject, { teacher });
+    subjectCreated = s.created;
     ci.SubjectId = s.id;
     ci.IsChangedClass = true; // 与官方「临时换课」同样标记已换课
   }
   if (enabled !== undefined) ci.IsEnabled = enabled === true;
-  classes[target.i] = ci;
-  return { ok: true, changed: true, profile: p, detail: { planId, planName: plan.Name, slot, subject, subjectCreated: subject !== undefined ? undefined : false } };
+  classes[slot - 1] = ci;
+  return { ok: true, changed: true, profile: p, detail: { planId, planName: plan.Name, slot, subject, subjectCreated } };
 }
 
 /** 启用/停用课表。 */
@@ -151,6 +158,11 @@ export function applySetTempPlan(p, { plan: planRef, date = null, now = null, ch
       return { ok: false, error: "已存在别的临时层课表，请先 clearTempPlan", code: "TEMP_EXISTS" };
     }
     overlayId = planId;
+    // 1.2.0：复用既有临时层时也必须（重）断言档案级指针——官方 CreateTempClassPlan
+    // 三件套（IsOverlayClassPlanEnabled + OverlayClassPlanId + OrderedSchedules）缺一
+    // 不可；旧实现漏此步，历史残留（开关被清而临时层还在）时临时层不被 CI 承认。
+    p.IsOverlayClassPlanEnabled = true;
+    p.OverlayClassPlanId = overlayId;
   } else {
     if (p.IsOverlayClassPlanEnabled && p.OverlayClassPlanId) {
       return { ok: false, error: "已存在临时层课表，请先 clearTempPlan", code: "TEMP_EXISTS" };
@@ -215,13 +227,15 @@ export function applyOperations(profile, ops) {
   }
   let p = JSON.parse(JSON.stringify(profile)); // 工作副本
   const applied = [];
+  const details = []; // 每步的 detail 诊断（1.2.0：subjectCreated/overlayId 等）
   for (const op of ops) {
     const fn = OPERATIONS[op?.op];
     if (!fn) return { ok: false, error: `未知操作：${op?.op}`, code: "OP_UNKNOWN", applied };
     const r = fn(p, op);
     if (!r.ok) return { ok: false, error: `[${op.op}] ${r.error}`, code: r.code, applied };
     if (r.changed) applied.push(op.op);
+    details.push({ op: op.op, ...(r.detail || {}) });
     p = r.profile;
   }
-  return { ok: true, changed: applied.length > 0, profile: p, applied };
+  return { ok: true, changed: applied.length > 0, profile: p, applied, details };
 }

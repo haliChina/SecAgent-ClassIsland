@@ -101,10 +101,19 @@ export function createService({ config, discovery, store, platform = process.pla
     return out;
   }
 
+  // 档案名合法性（1.2.0）：只允许单段 *.json——防 profile 参数携带 ../ 越出
+  // Profiles 目录任意读写（switchProfile 早有校验，read/edit 一直漏）。
+  function validProfileName(file) {
+    return /^[^\\/]+\.json$/i.test(String(file || ""));
+  }
+
   // —— 读 ——
   async function read({ profile = null, live = false, day = null } = {}) {
     const d = await discovery.discover();
     if (!d.ok) return { ok: false, error: `数据目录未找到：${d.detail || ""}`, code: "NO_DATA_DIR" };
+    if (profile && !validProfileName(profile)) {
+      return { ok: false, error: `档案名不合法（应为文件名如 exam.json，不允许路径分隔符）：${profile}`, code: "NAME_INVALID" };
+    }
     const sel = await discovery.readSelectedProfile(d.dataRoot);
     const file = profile || sel.selectedProfile || "Default.json";
     const full = `${d.profilesDir}${d.profilesDir.endsWith("/") ? "" : "/"}${file}`;
@@ -152,6 +161,9 @@ export function createService({ config, discovery, store, platform = process.pla
   async function edit({ profile = null, operations = [], mode = "auto" } = {}) {
     const d = await discovery.discover();
     if (!d.ok) return { ok: false, error: `数据目录未找到：${d.detail || ""}`, code: "NO_DATA_DIR" };
+    if (profile && !validProfileName(profile)) {
+      return { ok: false, error: `档案名不合法（应为文件名如 exam.json，不允许路径分隔符）：${profile}`, code: "NAME_INVALID" };
+    }
     const run = await probeRunning();
     if (run.running && mode !== "file_only") {
       return {
@@ -175,7 +187,7 @@ export function createService({ config, discovery, store, platform = process.pla
     if (!v.ok) return { ok: false, error: `编辑后档案未通过结构校验（已放弃写入）：${v.errors.join("；")}`, code: "PROFILE_INVALID", file: full };
     const w = await store.writeProfile(full, applied.profile);
     if (!w.ok) return { ok: false, error: `写入失败：${w.error}`, code: "WRITE_FAIL", file: full };
-    return { ok: true, file: full, profile: file, applied: applied.applied, backup: w.backup, changed: applied.changed, note: "已原子写入（旧版本备份于 .secagent-bak.json）。下次 ClassIsland 启动生效。" };
+    return { ok: true, file: full, profile: file, applied: applied.applied, details: applied.details, backup: w.backup, changed: applied.changed, note: "已原子写入（旧版本备份于 .secagent-bak.json）。下次 ClassIsland 启动生效。" };
   }
 
   // —— 换课表（档案） ——
@@ -198,6 +210,10 @@ export function createService({ config, discovery, store, platform = process.pla
       if (mode !== "file_only") {
         return { ok: false, code: "IPC_FAIL", error: `IPC 切换失败：${r.error}`, suggestion: "可退出 ClassIsland 后重试（将写 Settings.json）。" };
       }
+    } else if (run.running === null && mode === "auto") {
+      // 1.2.0：探测未知（EPERM 等）时与 edit 同纪律 fail-closed——盲写 Settings.json
+      // 可能被运行中的 CI 内存覆盖，用户确认未运行后可 file_only。
+      return { ok: false, code: "RUN_UNKNOWN", error: `无法确认 ClassIsland 是否运行（${run.error}）。为安全起见拒绝写入；确认未运行后可用 mode:"file_only"。` };
     }
     if (run.running === true && mode === "file_only") {
       // 用户明确要求文件直写：提示风险但仍执行（写 Settings 而非 Profile，冲突面小）

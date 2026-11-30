@@ -47,11 +47,14 @@ export function createWinTransport({ logger = () => {} } = {}) {
       } catch {
         throw primaryError;
       }
+      // 1.2.0：koffi 2.x 移除了「调用约定作首参」的 4 参 func 形式（旧代码一进
+      // 就抛 TypeError，兜底从未生效过）；改为 proto-string 单参形式——CU 插件
+      // 0.7.x 起在 koffi 2.16 上实锤的写法。
       try {
         const kernel32 = koffi.load("kernel32.dll");
-        const CreateFileW = kernel32.func("__stdcall", "CreateFileW", "void*", ["str16", "uint32", "uint32", "void*", "uint32", "uint32", "void*"]);
-        const WriteFile = kernel32.func("__stdcall", "WriteFile", "bool", ["void*", "void*", "uint32", "void*", "void*"]);
-        const CloseHandle = kernel32.func("__stdcall", "CloseHandle", "bool", ["void*"]);
+        const CreateFileW = kernel32.func("void* CreateFileW(str16 name, uint32 access, uint32 share, void* security, uint32 disposition, uint32 flags, void* template)");
+        const WriteFile = kernel32.func("bool WriteFile(void* handle, void* bytes, uint32 length, void* written, void* overlapped)");
+        const CloseHandle = kernel32.func("bool CloseHandle(void* handle)");
         const GENERIC_WRITE = 0x40000000;
         const OPEN_EXISTING = 3;
         const handle = CreateFileW(full, GENERIC_WRITE, 0, null, OPEN_EXISTING, 0, null);

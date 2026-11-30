@@ -98,12 +98,15 @@ export function resolvePlanForDate(p, dateStr, { weekCount = null } = {}) {
   const weekday = d.getDay(); // 0=周日
   // ClassIsland TimeRule.WeekDay：0=周日?——查证：ClassIsland 用 DayOfWeek 枚举（0=周日）
   const plans = p.ClassPlans || {};
-  // 1) 预定课表（OrderedSchedules 按天覆盖）
+  // 1) 预定课表（OrderedSchedules 按天覆盖）——含临时层预定（setTempPlan 为目标日
+  //    预定 overlay 时必须照常生效；旧实现跳过 IsOverlay 导致非当天的临时层预定不可见，
+  //    回退到周几课表=显示错课。来源标注区分，供调用方判断）。
   for (const dayKey of Object.keys(p.OrderedSchedules || {})) {
     if (dayKey.startsWith(dateStr)) {
       const planId = p.OrderedSchedules[dayKey]?.ClassPlanId;
-      if (plans[planId] && plans[planId].IsOverlay !== true) {
-        return { source: `ordered:${dayKey}`, plan: { ...plans[planId], _id: planId } };
+      if (plans[planId]) {
+        const isOverlay = plans[planId].IsOverlay === true;
+        return { source: isOverlay ? `ordered-overlay:${dayKey}` : `ordered:${dayKey}`, plan: { ...plans[planId], _id: planId } };
       }
     }
   }
